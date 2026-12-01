@@ -15,14 +15,18 @@ import {
   Trash,
   Eye,
   Edit,
-  RefreshCw
+  RefreshCw,
+  ShieldAlert,
+  UserX
 } from 'lucide-react';
 import { motion } from 'framer-motion';
-import { fetchUsers, updateUser, deleteUser } from '../api';
+import { fetchUsers, updateUser, deleteUser, fetchDeletedAccounts } from '../api';
 import './Users.css';
 
 const UsersPage = () => {
   const [users, setUsers] = useState([]);
+  const [deletedAccounts, setDeletedAccounts] = useState([]);
+  const [activeTab, setActiveTab] = useState('active');
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedUser, setSelectedUser] = useState(null);
@@ -30,6 +34,8 @@ const UsersPage = () => {
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deletingUser, setDeletingUser] = useState(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [isDeleting, setIsDeleting] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [editFormData, setEditFormData] = useState({
     fullName: '',
@@ -48,9 +54,19 @@ const UsersPage = () => {
     try {
       setLoading(true);
       setError(null);
-      const response = await fetchUsers();
-      if (response.data.success) {
-        setUsers(response.data.data || []);
+      const [usersRes, deletedRes] = await Promise.allSettled([
+        fetchUsers(),
+        fetchDeletedAccounts(),
+      ]);
+
+      if (usersRes.status === 'fulfilled' && usersRes.value.data.success) {
+        setUsers(usersRes.value.data.data || []);
+      } else if (usersRes.status === 'rejected') {
+        throw usersRes.reason;
+      }
+
+      if (deletedRes.status === 'fulfilled' && deletedRes.value.data.success) {
+        setDeletedAccounts(deletedRes.value.data.data || []);
       }
     } catch (error) {
       console.error('Error loading users:', error);
@@ -78,18 +94,26 @@ const UsersPage = () => {
 
   const handleDeleteUser = (user) => {
     setDeletingUser(user);
+    setDeleteReason('');
     setShowDeleteModal(true);
   };
 
   const confirmDeleteUser = async () => {
+    if (!deletingUser) return;
     try {
-      await deleteUser(deletingUser._id);
+      setIsDeleting(true);
+      await deleteUser(deletingUser._id || deletingUser.id, {
+        reason: deleteReason.trim() || 'Deleted by administrator',
+      });
       setShowDeleteModal(false);
       setDeletingUser(null);
+      setDeleteReason('');
       loadUsers();
     } catch (error) {
       console.error('Error deleting user:', error);
-      alert('Failed to delete user. Please try again.');
+      alert(error.response?.data?.message || 'Failed to delete user. Please try again.');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -112,6 +136,13 @@ const UsersPage = () => {
     user.email?.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
+  const filteredDeletedAccounts = deletedAccounts.filter(entry =>
+    entry.fullName?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    entry.mobile?.includes(searchTerm) ||
+    entry.email?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    entry.reason?.toLowerCase().includes(searchTerm.toLowerCase())
+  );
+
   return (
     <div className="users-page">
       <div className="page-header">
@@ -125,14 +156,24 @@ const UsersPage = () => {
           />
         </div>
         <div className="action-buttons">
-          {/* <button className="secondary-btn">
-            <Filter size={18} />
-            Filters
-          </button> */}
-          {/* <button className="primary-btn">
-            <PlusCircle size={18} />
-            Add User
-          </button> */}
+          <div className="users-tabs">
+            <button
+              type="button"
+              className={`users-tab-btn ${activeTab === 'active' ? 'active' : ''}`}
+              onClick={() => setActiveTab('active')}
+            >
+              <Users size={16} />
+              Active Users ({users.length})
+            </button>
+            <button
+              type="button"
+              className={`users-tab-btn ${activeTab === 'deleted' ? 'active' : ''}`}
+              onClick={() => setActiveTab('deleted')}
+            >
+              <UserX size={16} />
+              Deleted Accounts ({deletedAccounts.length})
+            </button>
+          </div>
         </div>
       </div>
 
@@ -170,91 +211,170 @@ const UsersPage = () => {
       )}
 
       <div className="users-table-container">
-        <table className="users-table">
-          <thead>
-            <tr>
-              <th>Client Information</th>
-              <th>Asset Balance</th>
-              <th>Investment Scheme</th>
-              <th>Joined Date</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredUsers.map((user, idx) => (
-              <motion.tr
-                key={user.id}
-                initial={{ opacity: 0, x: -10 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ delay: idx * 0.05 }}
-              >
-                <td>
-                  <div className="client-info">
-                    <div className="client-avatar">
-                      {user.fullName?.charAt(0) || user.mobile?.charAt(0)}
-                    </div>
-                    <div className="client-details">
-                      <span className="client-name">{user.fullName || 'Unnamed User'}</span>
-                      <div className="client-contacts">
-                        <span title="Mobile"><Phone size={12} /> {user.mobile}</span>
-                        {user.email && <span title="Email"><Mail size={12} /> {user.email}</span>}
+        {activeTab === 'active' ? (
+          <>
+            <table className="users-table">
+              <thead>
+                <tr>
+                  <th>Client Information</th>
+                  <th>Asset Balance</th>
+                  <th>Investment Scheme</th>
+                  <th>Joined Date</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredUsers.map((user, idx) => (
+                  <motion.tr
+                    key={user._id || user.id}
+                    initial={{ opacity: 0, x: -10 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    transition={{ delay: idx * 0.05 }}
+                  >
+                    <td>
+                      <div className="client-info">
+                        <div className="client-avatar">
+                          {user.fullName?.charAt(0) || user.mobile?.charAt(0)}
+                        </div>
+                        <div className="client-details">
+                          <span className="client-name">{user.fullName || 'Unnamed User'}</span>
+                          <div className="client-contacts">
+                            <span title="Mobile"><Phone size={12} /> {user.mobile}</span>
+                            {user.email && <span title="Email"><Mail size={12} /> {user.email}</span>}
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  </div>
-                </td>
-                <td>
-                  <div className="asset-balance">
-                    <div className="gold">
-                      <TrendingUp size={14} color="var(--accent)" />
-                      <span>{parseFloat(user.goldBalance || 0).toFixed(4)}g</span>
-                    </div>
-                    <div className="silver">
-                      <TrendingUp size={14} color="#94a3b8" />
-                      <span>{parseFloat(user.silverBalance || 0).toFixed(2)}g</span>
-                    </div>
-                  </div>
-                </td>
-                <td>
-                  <div className="scheme-badge">
-                    <CreditCard size={14} />
-                    {user.investmentPlan ? (
-                      user.investmentPlan.toLowerCase() === 'plan-a' ? 'Gold Savings Scheme' :
-                        user.investmentPlan.toLowerCase() === 'plan-b' ? 'Direct Investment Plan' :
-                          user.investmentPlan.toLowerCase() === 'plan-c' ? 'Digital Gold Account' :
-                            user.investmentPlan.toUpperCase()
-                    ) : 'NONE'}
-                  </div>
-                </td>
-                <td>
-                  <div className="date-joined">
-                    <Calendar size={14} />
-                    {new Date(user.createdAt).toLocaleDateString()}
-                  </div>
-                </td>
-                <td>
-                  <div className="table-actions">
-                    <button className="icon-btn-sm" title="Delete" onClick={() => handleDeleteUser(user)}>
-                      <Trash size={16} color="#EF4444" />
-                    </button>
-                    <button className="icon-btn-sm" title="View Details" onClick={() => handleViewUser(user)}>
-                      <Eye size={16} color="#3B82F6" />
-                    </button>
-                    <button className="icon-btn-sm" title="Edit" onClick={() => handleEditUser(user)}>
-                      <Edit size={16} color="#10B981" />
-                    </button>
-                  </div>
-                </td>
-              </motion.tr>
-            ))}
-          </tbody>
-        </table>
+                    </td>
+                    <td>
+                      <div className="asset-balance">
+                        <div className="gold">
+                          <TrendingUp size={14} color="var(--accent)" />
+                          <span>{parseFloat(user.goldBalance || 0).toFixed(4)}g</span>
+                        </div>
+                        <div className="silver">
+                          <TrendingUp size={14} color="#94a3b8" />
+                          <span>{parseFloat(user.silverBalance || 0).toFixed(2)}g</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <div className="scheme-badge">
+                        <CreditCard size={14} />
+                        {user.investmentPlan ? (
+                          user.investmentPlan.toLowerCase() === 'plan-a' ? 'Gold Savings Scheme' :
+                            user.investmentPlan.toLowerCase() === 'plan-b' ? 'Direct Investment Plan' :
+                              user.investmentPlan.toLowerCase() === 'plan-c' ? 'Digital Gold Account' :
+                                user.investmentPlan.toUpperCase()
+                        ) : 'NONE'}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="date-joined">
+                        <Calendar size={14} />
+                        {new Date(user.createdAt).toLocaleDateString()}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="table-actions">
+                        <button className="icon-btn-sm" title="Delete" onClick={() => handleDeleteUser(user)}>
+                          <Trash size={16} color="#EF4444" />
+                        </button>
+                        <button className="icon-btn-sm" title="View Details" onClick={() => handleViewUser(user)}>
+                          <Eye size={16} color="#3B82F6" />
+                        </button>
+                        <button className="icon-btn-sm" title="Edit" onClick={() => handleEditUser(user)}>
+                          <Edit size={16} color="#10B981" />
+                        </button>
+                      </div>
+                    </td>
+                  </motion.tr>
+                ))}
+              </tbody>
+            </table>
 
-        {filteredUsers.length === 0 && !loading && (
-          <div className="empty-state">
-            <Users size={48} color="var(--text-light)" />
-            <h3>No users found</h3>
-            <p>We couldn't find any users matching your criteria.</p>
-          </div>
+            {filteredUsers.length === 0 && !loading && (
+              <div className="empty-state">
+                <Users size={48} color="var(--text-light)" />
+                <h3>No users found</h3>
+                <p>We couldn't find any users matching your criteria.</p>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <table className="users-table">
+              <thead>
+                <tr>
+                  <th>Deleted User</th>
+                  <th>Balance at Deletion</th>
+                  <th>Deleted By</th>
+                  <th>Reason</th>
+                  <th>Deleted Date</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredDeletedAccounts.map((entry, idx) => (
+                  <motion.tr
+                    key={entry._id}
+                    initial={{ opacity: 0, x: -10 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    transition={{ delay: idx * 0.05 }}
+                  >
+                    <td>
+                      <div className="client-info">
+                        <div className="client-avatar deleted">
+                          {entry.fullName?.charAt(0) || entry.mobile?.charAt(0)}
+                        </div>
+                        <div className="client-details">
+                          <span className="client-name">{entry.fullName || 'Unnamed User'}</span>
+                          <div className="client-contacts">
+                            <span><Phone size={12} /> {entry.mobile}</span>
+                            {entry.email && <span><Mail size={12} /> {entry.email}</span>}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <div className="asset-balance">
+                        <div className="gold">
+                          <TrendingUp size={14} color="var(--accent)" />
+                          <span>{parseFloat(entry.goldBalance || 0).toFixed(4)}g</span>
+                        </div>
+                        <div className="silver">
+                          <TrendingUp size={14} color="#94a3b8" />
+                          <span>{parseFloat(entry.silverBalance || 0).toFixed(2)}g</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <span className={`deleted-by-badge ${entry.deletedBy}`}>
+                        {entry.deletedBy === 'self' ? 'User (App)' : 'Admin'}
+                      </span>
+                    </td>
+                    <td>
+                      <span className="deletion-reason-text">
+                        {entry.reason || 'No reason provided'}
+                      </span>
+                    </td>
+                    <td>
+                      <div className="date-joined">
+                        <Calendar size={14} />
+                        {new Date(entry.deletedAt || entry.createdAt).toLocaleString()}
+                      </div>
+                    </td>
+                  </motion.tr>
+                ))}
+              </tbody>
+            </table>
+
+            {filteredDeletedAccounts.length === 0 && !loading && (
+              <div className="empty-state">
+                <UserX size={48} color="var(--text-light)" />
+                <h3>No deleted accounts</h3>
+                <p>Account deletions from the mobile app or admin portal will appear here.</p>
+              </div>
+            )}
+          </>
         )}
 
         {loading && (
@@ -473,20 +593,33 @@ const UsersPage = () => {
                   <li>All associated transaction history</li>
                 </ul>
               </div>
+              <div className="delete-reason-field">
+                <label htmlFor="delete-reason-input">Reason for deletion (optional)</label>
+                <input
+                  id="delete-reason-input"
+                  type="text"
+                  placeholder="e.g., User requested removal, duplicate account..."
+                  value={deleteReason}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  disabled={isDeleting}
+                />
+              </div>
             </div>
             <div className="delete-modal-footer">
               <button 
                 className="cancel-btn" 
                 onClick={() => setShowDeleteModal(false)}
+                disabled={isDeleting}
               >
                 Cancel
               </button>
               <button 
                 className="confirm-delete-btn" 
                 onClick={confirmDeleteUser}
+                disabled={isDeleting}
               >
                 <Trash size={18} />
-                Yes, Delete User
+                {isDeleting ? 'Deleting...' : 'Yes, Delete User'}
               </button>
             </div>
           </motion.div>
